@@ -309,6 +309,7 @@ body:not(.is-admin) [data-admin] { display: none !important; }
       <form id="mForm" class="fields">
         <div><label for="mName">Name</label><input id="mName" maxlength="40" autocomplete="off" required placeholder="Ama Mensah"></div>
         <div><label for="mJoined">Joined on</label><input id="mJoined" type="date" required></div>
+        <div><label for="mPhone">Phone (private, for reminders)</label><input id="mPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="024 123 4567"></div>
         <div class="actions"><button class="btn" id="mBtn" type="submit">Register member</button><button class="btn alt" id="mCancel" type="button" hidden>Cancel</button></div>
       </form>
       <p class="hint" style="margin-top:10px">Dues count from the first Saturday on or after the joined date.</p>
@@ -650,8 +651,9 @@ try {
     contrib: [], spend: [], events: [], rsvps: [], members: [], goals: [], gallery: [],
     settings: { name: '', dues: 0 },
     loaded: { c: false, s: false, e: false, g: false, r: false, m: false, q: false, p: false },
-    canWrite: false, noDb: false, slow: false, error: ''
+    canWrite: false, noDb: false, slow: false, error: '', phones: {}
   };
+  var LAST_ID = '';
   var db = null;
   var assets = null;
   var D0 = null;
@@ -816,6 +818,7 @@ try {
     } else if (k === 'm') {
       $('mName').value = it.name || '';
       $('mJoined').value = it.joined || today();
+      $('mPhone').value = S.phones[it.id] || '';
     } else if (k === 'q') {
       $('qTitle').value = it.title || '';
       $('qAmount').value = it.amount || '';
@@ -855,7 +858,8 @@ try {
         if (after) await runAfter(after);
         return true;
       } else {
-        await db.collection(FORM[k].coll).add(data);
+        var ref = await db.collection(FORM[k].coll).add(data);
+        LAST_ID = (ref && ref.id) || '';
         reset();
         say(okMsg);
         return true;
@@ -1009,6 +1013,23 @@ try {
              planned: planned, spentBy: spentBy, members: members, byAlpha: byAlpha, byId: byId, byName: byName,
              catList: catList, goingBy: goingBy, dues: dues, thisMon: thisMon,
              goals: goals, activeCount: activeCount };
+  }
+
+  /* digits only, Ghana numbers starting with 0 become 233... */
+  function phoneDigits(raw) {
+    var d = String(raw || '').replace(/[^0-9]/g, '');
+    if (String(raw || '').trim().indexOf('00') === 0) d = d.replace(/^00/, '');
+    else if (d.charAt(0) === '0') d = '233' + d.slice(1);
+    return d.length >= 9 && d.length <= 15 ? d : '';
+  }
+  function remindLinks(o, dues) {
+    var raw = S.phones[o.id], num = phoneDigits(raw);
+    if (!num || !(dues > 0) || !(o.balance > 0.005)) return null;
+    var msg = 'Hi ' + String(o.name).split(' ')[0] + ', friendly reminder from ' + (S.settings.name || 'the group') +
+      ': your Saturday dues are ' + money(o.balance) + ' behind. Thank you!';
+    return h('div', { class: 'acts' },
+      h('a', { class: 'link-btn', target: '_blank', rel: 'noopener', href: 'https://wa.me/' + num + '?text=' + encodeURIComponent(msg) }, 'WhatsApp'),
+      h('a', { class: 'link-btn', href: 'sms:+' + num + '?&body=' + encodeURIComponent(msg) }, 'Text'));
   }
 
   function arrearsText(o, dues) {
@@ -1419,13 +1440,14 @@ try {
           $('mHead').scrollIntoView({ block: 'start' });
         } }, 'Register');
       } else {
-        side = h('div', { class: 'acts' }, editBtn('m', o.doc), delBtn('members', o.id));
+        side = h('div', null, h('div', { class: 'acts' }, editBtn('m', o.doc), delBtn('members', o.id)), S.canWrite === true ? remindLinks(o, D.dues) : null);
       }
       return h('li', null,
         h('div', { class: 'row-main' },
           h('div', { class: 'row-title', text: o.name }),
           o.ghost && h('div', { class: 'row-meta warn', text: 'Paid before being registered' }),
           h('div', { class: 'row-meta', text: meta }),
+          (S.canWrite === true && S.phones[o.id]) ? h('div', { class: 'row-meta', text: 'Phone ' + S.phones[o.id] }) : null,
           arrears && h('div', { class: 'row-meta' + (o.balance > 0.005 ? ' warn' : ''), text: arrears })),
         h('div', { class: 'row-side' }, h('span', { class: 'amt in', text: money(o.total) }), h('span', { class: 'row-meta', text: 'paid in total' }), side));
     }));
@@ -1741,9 +1763,20 @@ try {
       if (!name) return say('Enter the member\'s name.', 'err');
       var clash = D0 && D0.byName[name.toLowerCase()];
       if (clash && !(EDIT.m && EDIT.m.id === clash.id)) return say(name + ' is already registered.', 'err');
+      var rawPhone = $('mPhone').value.trim();
+      if (rawPhone && !phoneDigits(rawPhone)) return say('That phone number does not look right.', 'err');
+      var editId = EDIT.m ? EDIT.m.id : '';
+      LAST_ID = '';
       persist('m', { name: name, joined: $('mJoined').value || today(), createdAt: Date.now() },
         $('mBtn'), 'Member registered.', function () {
-          $('mName').value = ''; $('mJoined').value = today();
+          $('mName').value = ''; $('mJoined').value = today(); $('mPhone').value = '';
+        }).then(async function (ok) {
+          var id = editId || LAST_ID;
+          if (!ok || !id || !db) return;
+          try {
+            if (rawPhone) await db.doc('contacts/' + id).set({ phone: rawPhone, updatedAt: Date.now() });
+            else if (editId) await db.collection('contacts').doc(id).delete();
+          } catch (e) { fail(e); }
         });
     });
 
@@ -1997,11 +2030,18 @@ try {
 
   function setupAuth() {
     var btn = $('adminBtn'), form = $('signin');
-    var signedIn = false;
+    var signedIn = false, contactsOff = null;
     BACKEND.auth.onChange(function (user) {
       var ok = !!(user && user.email && String(user.email).toLowerCase() === ADMIN_EMAIL.toLowerCase());
       signedIn = !!user;
       S.canWrite = ok;
+      if (ok && !contactsOff) {
+        contactsOff = BACKEND.db.collection('contacts').onSnapshot(function (snap) {
+          S.phones = {};
+          snap.docs.forEach(function (d) { S.phones[d.id] = (d.data() || {}).phone || ''; });
+          schedule();
+        }, function () { /* rules not updated yet */ });
+      } else if (!ok && contactsOff) { try { contactsOff(); } catch (e) {} contactsOff = null; S.phones = {}; }
       document.body.classList.toggle('is-admin', ok);
       btn.textContent = user ? 'Sign out' + (ok ? ' (admin)' : '') : 'Admin sign in';
       if (user) form.hidden = true;
