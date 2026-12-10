@@ -2022,7 +2022,9 @@ try {
         say('Signed in.');
       } catch (e) {
         var c = (e && e.code) || '';
-        say(/network/.test(c) ? 'No connection. Try again.' : 'Wrong email or password.', 'err');
+        say(/network/.test(c) ? 'No connection. Try again.' :
+          (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') ? 'Wrong email or password. (' + c + ')' :
+          'Sign-in problem: ' + (c || (e && e.message) || 'unknown'), 'err');
       } finally { $('siBtn').disabled = false; }
     });
   }
